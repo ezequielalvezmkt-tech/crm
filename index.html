@@ -476,6 +476,7 @@
 
   <nav class="tabs">
     <button data-view="stock" class="active" onclick="showView('stock')">Stock</button>
+    <button data-view="pedido-proveedor" onclick="showView('pedido-proveedor')">Pedido proveedor</button>
     <button data-view="venta" onclick="showView('venta')">Registrar venta</button>
     <button data-view="clientes" onclick="showView('clientes')">Clientes</button>
     <button data-view="movimientos" onclick="showView('movimientos')">Movimientos</button>
@@ -592,6 +593,49 @@
         <tbody id="compras-body"></tbody>
       </table>
       <div id="compras-empty" class="empty" style="display:none;">Todavía no cargaste ingresos de mercadería.</div>
+    </section>
+
+    <!-- ---------- PEDIDO A PROVEEDOR ---------- -->
+    <section id="view-pedido-proveedor" class="view">
+      <div class="panel-title">Pedido a proveedor</div>
+      <div class="panel-sub">Sugerencia de reposición según el stock actual y el costo de cada título</div>
+
+      <div class="form-grid g2" style="max-width:520px;">
+        <div class="field"><label>Reponer hasta (unidades)</label><input id="pp-reponer-hasta" type="number" min="0" value="10" oninput="renderPedidoProveedor()"></div>
+        <div class="field"><label>Alertar "stock bajo" si es ≤</label><input id="pp-umbral-bajo" type="number" min="0" value="5" oninput="renderPedidoProveedor()"></div>
+      </div>
+
+      <div class="field" style="max-width:320px;">
+        <label>Proveedor (para el pedido a exportar)</label>
+        <input id="pp-proveedor-nombre" placeholder="Nombre del proveedor">
+      </div>
+
+      <table class="ledger" style="margin-top:16px;">
+        <thead>
+          <tr>
+            <th></th>
+            <th>Título</th>
+            <th>Último proveedor</th>
+            <th class="num">Stock actual</th>
+            <th class="num">Costo unit.</th>
+            <th class="num">Cant. sugerida</th>
+            <th class="num">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody id="pp-body"></tbody>
+      </table>
+      <div id="pp-empty" class="empty" style="display:none;">No hay títulos por debajo del nivel de reposición configurado — tu stock está al día.</div>
+
+      <div class="dash-cards" id="pp-resumen" style="flex-direction:row; margin-top:20px; display:none;">
+        <div class="stat" style="flex:1; min-width:140px;"><div class="k">Títulos a pedir</div><div class="v" id="pp-tot-titulos"></div></div>
+        <div class="stat" style="flex:1; min-width:140px;"><div class="k">Unidades a pedir</div><div class="v" id="pp-tot-unidades"></div></div>
+        <div class="stat green" style="flex:1; min-width:140px;"><div class="k">Costo estimado total</div><div class="v" id="pp-tot-costo"></div></div>
+      </div>
+
+      <div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">
+        <button class="btn-secondary outline" type="button" onclick="copiarPedidoProveedor()">Copiar pedido (WhatsApp)</button>
+        <button class="btn-secondary" type="button" onclick="descargarPedidoProveedorPDF()">Descargar / Imprimir PDF</button>
+      </div>
     </section>
 
     <!-- ---------- REGISTRAR VENTA ---------- -->
@@ -991,6 +1035,7 @@ function showView(name){
   document.getElementById('view-'+name).classList.add('active');
   document.querySelector(`nav.tabs button[data-view="${name}"]`).classList.add('active');
   if(name==='stock'){ loadStock(); loadCompras(); }
+  if(name==='pedido-proveedor') loadPedidoProveedor();
   if(name==='venta'){
     document.getElementById('v-recibo-actions').style.display = 'none';
     loadVentaForm();
@@ -1447,6 +1492,166 @@ function descargarPedidoPDF(){
     <thead><tr><th>Título</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Precio unit.</th><th style="text-align:right;">Subtotal</th></tr></thead>
     <tbody>${filas}</tbody>
     <tfoot><tr><td colspan="3">Total</td><td style="text-align:right;">${money(p.total)}</td></tr></tfoot>
+  </table>
+</body>
+</html>`;
+
+  const w = window.open('', '_blank');
+  if(!w){ alert('El navegador bloqueó la ventana emergente. Habilitá pop-ups para este sitio e intentá de nuevo.'); return; }
+  w.document.write(html);
+  w.document.close();
+  setTimeout(()=>{ w.focus(); w.print(); }, 300);
+}
+
+/* ---------- PEDIDO A PROVEEDOR ---------- */
+let ULTIMOS_PROVEEDORES = {}; // idProducto -> proveedor mas reciente
+
+async function loadPedidoProveedor(){
+  if(STOCK_CACHE.length === 0) await loadStock();
+  const rc = await apiGet('compras');
+  ULTIMOS_PROVEEDORES = {};
+  if(rc.ok){
+    rc.data.forEach(c=>{ // ya viene ordenado del mas reciente al mas viejo
+      if(!ULTIMOS_PROVEEDORES[c.idProducto]) ULTIMOS_PROVEEDORES[c.idProducto] = c.proveedor;
+    });
+  }
+  renderPedidoProveedor();
+}
+
+function renderPedidoProveedor(){
+  const target = Number(document.getElementById('pp-reponer-hasta').value) || 0;
+  const umbral = Number(document.getElementById('pp-umbral-bajo').value) || 0;
+
+  const candidatos = STOCK_CACHE
+    .filter(p => p.stock <= target)
+    .sort((a,b)=> a.stock - b.stock);
+
+  const body = document.getElementById('pp-body');
+  const empty = document.getElementById('pp-empty');
+  const resumen = document.getElementById('pp-resumen');
+  body.innerHTML = '';
+
+  if(candidatos.length===0){
+    empty.style.display='block';
+    resumen.style.display='none';
+    return;
+  }
+  empty.style.display='none';
+  resumen.style.display='flex';
+
+  candidatos.forEach(p=>{
+    const sugerida = Math.max(target - p.stock, 0);
+    const subtotal = sugerida * p.precioCosto;
+    const sinStock = p.stock === 0;
+    const bajo = p.stock > 0 && p.stock <= umbral;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="checkbox" class="pp-check" data-id="${p.id}" checked onchange="actualizarResumenPedido()"></td>
+      <td>${p.titulo}</td>
+      <td style="font-size:0.8rem; color:var(--ink-soft);">${ULTIMOS_PROVEEDORES[p.id] || '—'}</td>
+      <td class="num mono ${sinStock?'low':''}">${p.stock}${sinStock?' <span style="font-size:0.68rem;">(sin stock)</span>':bajo?' <span style="font-size:0.68rem; color:#9C4A32;">(bajo)</span>':''}</td>
+      <td class="num mono">${money(p.precioCosto)}</td>
+      <td class="num"><input type="number" min="0" class="pp-cant mono" data-id="${p.id}" data-costo="${p.precioCosto}" value="${sugerida}" style="width:70px; text-align:right; padding:6px 8px;" onchange="actualizarResumenPedido()"></td>
+      <td class="num mono pp-subtotal" data-id="${p.id}">${money(subtotal)}</td>`;
+    body.appendChild(tr);
+  });
+
+  actualizarResumenPedido();
+}
+
+function actualizarResumenPedido(){
+  let total = 0, titulos = 0, unidades = 0;
+  document.querySelectorAll('.pp-check').forEach(chk=>{
+    const id = chk.dataset.id;
+    const cantInput = document.querySelector(`.pp-cant[data-id="${id}"]`);
+    cantInput.disabled = !chk.checked;
+    const cant = Number(cantInput.value) || 0;
+    const costo = Number(cantInput.dataset.costo) || 0;
+    const subtotal = cant * costo;
+    document.querySelector(`.pp-subtotal[data-id="${id}"]`).textContent = money(subtotal);
+    if(chk.checked && cant>0){
+      total += subtotal;
+      titulos += 1;
+      unidades += cant;
+    }
+  });
+  document.getElementById('pp-tot-titulos').textContent = titulos;
+  document.getElementById('pp-tot-unidades').textContent = unidades;
+  document.getElementById('pp-tot-costo').textContent = money(total);
+}
+
+function itemsPedidoProveedorSeleccionados(){
+  const items = [];
+  document.querySelectorAll('.pp-check').forEach(chk=>{
+    if(!chk.checked) return;
+    const id = chk.dataset.id;
+    const cant = Number(document.querySelector(`.pp-cant[data-id="${id}"]`).value) || 0;
+    if(cant<=0) return;
+    const p = STOCK_CACHE.find(x=>x.id===id);
+    if(p) items.push({ titulo:p.titulo, cantidad:cant, costo:p.precioCosto, subtotal:cant*p.precioCosto });
+  });
+  return items;
+}
+
+async function copiarPedidoProveedor(){
+  const items = itemsPedidoProveedorSeleccionados();
+  if(items.length===0){ alert('No hay títulos seleccionados para pedir.'); return; }
+  const proveedor = document.getElementById('pp-proveedor-nombre').value.trim() || 'proveedor';
+  const lineas = [];
+  lineas.push('Pedido a ' + proveedor + ' — Libros Para Emprendedor');
+  lineas.push('Fecha: ' + fmtDate(new Date()));
+  lineas.push('');
+  items.forEach(it=> lineas.push(`- ${it.titulo} x${it.cantidad}`));
+  lineas.push('');
+  lineas.push('Costo estimado total: ' + money(items.reduce((s,it)=>s+it.subtotal,0)));
+  const texto = lineas.join('\n');
+  try{
+    await navigator.clipboard.writeText(texto);
+    alert('Pedido sugerido copiado. Pegalo en WhatsApp o donde lo necesites.');
+  }catch(e){
+    prompt('No se pudo copiar automáticamente. Copiá el texto de acá:', texto);
+  }
+}
+
+function descargarPedidoProveedorPDF(){
+  const items = itemsPedidoProveedorSeleccionados();
+  if(items.length===0){ alert('No hay títulos seleccionados para pedir.'); return; }
+  const proveedor = document.getElementById('pp-proveedor-nombre').value.trim() || 'Proveedor';
+  const total = items.reduce((s,it)=>s+it.subtotal,0);
+  const filas = items.map(it=>`
+    <tr>
+      <td>${it.titulo}</td>
+      <td style="text-align:right;">${it.cantidad}</td>
+      <td style="text-align:right;">${money(it.costo)}</td>
+      <td style="text-align:right;">${money(it.subtotal)}</td>
+    </tr>`).join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Pedido a ${proveedor}</title>
+<style>
+  body{ font-family: Georgia, 'Times New Roman', serif; color:#2A241E; padding:40px; max-width:640px; margin:0 auto; }
+  h1{ font-size:1.35rem; margin:0 0 2px; }
+  .sub{ color:#6b6154; font-size:0.85rem; margin-bottom:26px; }
+  .meta{ margin-bottom:4px; font-size:0.92rem; }
+  table{ width:100%; border-collapse:collapse; margin-top:16px; }
+  th, td{ padding:9px 6px; border-bottom:1px solid #d8cfba; font-size:0.9rem; }
+  th{ text-align:left; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; color:#6b6154; }
+  tfoot td{ font-weight:700; border-top:2px solid #2A241E; border-bottom:none; font-size:1.05rem; padding-top:12px; }
+  @media print{ body{ padding:0; } }
+</style>
+</head>
+<body>
+  <h1>Libros Para Emprendedor</h1>
+  <div class="sub">Pedido de reposición sugerido</div>
+  <div class="meta"><strong>Proveedor:</strong> ${proveedor}</div>
+  <div class="meta"><strong>Fecha:</strong> ${fmtDate(new Date())}</div>
+  <table>
+    <thead><tr><th>Título</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Costo unit.</th><th style="text-align:right;">Subtotal</th></tr></thead>
+    <tbody>${filas}</tbody>
+    <tfoot><tr><td colspan="3">Costo estimado total</td><td style="text-align:right;">${money(total)}</td></tr></tfoot>
   </table>
 </body>
 </html>`;
