@@ -391,6 +391,25 @@
     font-weight:600;
     white-space:nowrap;
   }
+  .combo-dropdown{
+    position:absolute;
+    top:100%; left:0; right:0;
+    background:var(--paper);
+    border:1px solid var(--line);
+    max-height:230px;
+    overflow-y:auto;
+    z-index:20;
+    box-shadow:0 4px 10px rgba(0,0,0,0.1);
+  }
+  .combo-item{
+    padding:9px 12px;
+    font-size:0.88rem;
+    cursor:pointer;
+    border-bottom:1px solid var(--line);
+  }
+  .combo-item:last-child{border-bottom:none;}
+  .combo-item:hover{background:var(--panel);}
+  .combo-item .stock-hint{float:right; font-size:0.74rem; color:var(--ink-soft);}
   table.cart{width:100%; border-collapse:collapse; margin-bottom:6px;}
   table.cart th{
     text-align:left;
@@ -666,9 +685,12 @@
         </div>
 
         <div class="add-row">
-          <div class="field">
+          <div class="field" style="position:relative;">
             <label>Título</label>
-            <select id="v-producto" onchange="updateVentaPrecioDefault()"></select>
+            <input type="text" id="v-producto-search" placeholder="Buscar título…" autocomplete="off"
+                   oninput="filtrarProductoVenta()" onfocus="filtrarProductoVenta()" onkeydown="handleProductoVentaKeydown(event)">
+            <input type="hidden" id="v-producto">
+            <div id="v-producto-dropdown" class="combo-dropdown" style="display:none;"></div>
           </div>
           <div class="field qty">
             <label>Cant.</label>
@@ -1272,8 +1294,10 @@ function setCanal(c){
 async function loadVentaForm(){
   if(STOCK_CACHE.length === 0) await loadStock();
   if(CLIENTES_CACHE.length === 0) await loadClientesCache();
-  const sel = document.getElementById('v-producto');
-  sel.innerHTML = STOCK_CACHE.map(p=>`<option value="${p.id}">${p.titulo} (stock: ${p.stock})</option>`).join('');
+  document.getElementById('v-producto-search').value = '';
+  document.getElementById('v-producto').value = '';
+  document.getElementById('v-producto-dropdown').style.display = 'none';
+  document.getElementById('v-precio').value = '';
 
   const clienteSel = document.getElementById('v-cliente');
   clienteSel.innerHTML =
@@ -1283,7 +1307,6 @@ async function loadVentaForm(){
   document.getElementById('v-cliente-nuevo-wrap').style.display = 'none';
 
   setCanal(CANAL);
-  updateVentaPrecioDefault();
   renderCarrito();
 }
 function updateVentaPrecioDefault(){
@@ -1291,6 +1314,45 @@ function updateVentaPrecioDefault(){
   const p = STOCK_CACHE.find(x=>x.id===id);
   document.getElementById('v-precio').value = p ? p.precioVenta : '';
 }
+function filtrarProductoVenta(){
+  const q = document.getElementById('v-producto-search').value.trim().toLowerCase();
+  const dropdown = document.getElementById('v-producto-dropdown');
+  const matches = STOCK_CACHE.filter(p => p.titulo.toLowerCase().includes(q));
+  if(matches.length===0){
+    dropdown.innerHTML = '<div class="combo-item" style="color:var(--ink-soft); cursor:default;">Sin resultados</div>';
+  } else {
+    dropdown.innerHTML = matches.map(p=>`
+      <div class="combo-item" onmousedown="seleccionarProductoVenta('${p.id}')">
+        ${p.titulo} <span class="stock-hint">stock: ${p.stock}</span>
+      </div>`).join('');
+  }
+  dropdown.style.display = 'block';
+}
+function seleccionarProductoVenta(id){
+  const p = STOCK_CACHE.find(x=>x.id===id);
+  if(!p) return;
+  document.getElementById('v-producto').value = id;
+  document.getElementById('v-producto-search').value = p.titulo;
+  document.getElementById('v-producto-dropdown').style.display = 'none';
+  updateVentaPrecioDefault();
+}
+function handleProductoVentaKeydown(e){
+  if(e.key === 'Enter'){
+    e.preventDefault();
+    const dropdown = document.getElementById('v-producto-dropdown');
+    const primero = dropdown.querySelector('.combo-item[onmousedown]');
+    if(primero) primero.dispatchEvent(new MouseEvent('mousedown'));
+  } else if(e.key === 'Escape'){
+    document.getElementById('v-producto-dropdown').style.display = 'none';
+  }
+}
+document.addEventListener('click', (e)=>{
+  const input = document.getElementById('v-producto-search');
+  const dropdown = document.getElementById('v-producto-dropdown');
+  if(input && dropdown && e.target !== input && !dropdown.contains(e.target)){
+    dropdown.style.display = 'none';
+  }
+});
 async function loadClientesCache(){
   const r = await apiGet('clientes');
   if(r.ok) CLIENTES_CACHE = r.data;
@@ -1307,12 +1369,14 @@ function agregarAlCarrito(){
   const p = STOCK_CACHE.find(x=>x.id===id);
   const msg = document.getElementById('venta-msg');
   msg.className=''; msg.style.display='none';
-  if(!p || cantidad<=0){ return; }
+  if(!p){ msg.className='err'; msg.textContent='Buscá y seleccioná un título de la lista.'; msg.style.display='block'; return; }
+  if(cantidad<=0){ return; }
   const precioVenta = (precioInput!=='' && !isNaN(Number(precioInput))) ? Number(precioInput) : p.precioVenta;
 
   const cantidadPreviaMismoTitulo = CARRITO.filter(x=>x.id===id).reduce((sum,x)=>sum+x.cantidad,0);
   if(cantidad + cantidadPreviaMismoTitulo > p.stock){
     msg.className='err'; msg.textContent = `No hay suficiente stock de "${p.titulo}" (disponible: ${p.stock}).`;
+    msg.style.display='block';
     return;
   }
 
@@ -1325,6 +1389,9 @@ function agregarAlCarrito(){
     CARRITO.push({ id:p.id, titulo:p.titulo, cantidad, precioVenta, precioCosto:p.precioCosto });
   }
   document.getElementById('v-cantidad').value = 1;
+  document.getElementById('v-producto-search').value = '';
+  document.getElementById('v-producto').value = '';
+  document.getElementById('v-precio').value = '';
   renderCarrito();
 }
 function quitarDelCarrito(idx){
