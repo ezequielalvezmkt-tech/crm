@@ -1191,7 +1191,7 @@ function agregarAlLote(){
   } else {
     const productoId = document.getElementById('c-producto').value;
     if(!productoId){ msg.className='err'; msg.textContent='Elegí un título.'; msg.style.display='block'; return; }
-    const p = STOCK_CACHE.find(x=>x.id===productoId);
+    const p = STOCK_CACHE.find(x=>String(x.id)===String(productoId));
     item = { esNuevo:false, productoId, titulo: p ? p.titulo : productoId, cantidad, precioCosto };
   }
 
@@ -1315,7 +1315,7 @@ async function loadVentaForm(){
 }
 function updateVentaPrecioDefault(){
   const id = document.getElementById('v-producto').value;
-  const p = STOCK_CACHE.find(x=>x.id===id);
+  const p = STOCK_CACHE.find(x=>String(x.id)===String(id));
   document.getElementById('v-precio').value = p ? p.precioVenta : '';
 }
 function escapeHtml_(str){
@@ -1348,7 +1348,7 @@ document.getElementById('v-producto-dropdown').addEventListener('mousedown', (e)
   if(item) seleccionarProductoVenta(item.getAttribute('data-producto-id'));
 });
 function seleccionarProductoVenta(id){
-  const p = STOCK_CACHE.find(x=>x.id===id);
+  const p = STOCK_CACHE.find(x=>String(x.id)===String(id));
   if(!p) return;
   document.getElementById('v-producto').value = id;
   document.getElementById('v-producto-search').value = p.titulo;
@@ -1385,14 +1385,14 @@ function agregarAlCarrito(){
   const id = document.getElementById('v-producto').value;
   const cantidad = Number(document.getElementById('v-cantidad').value) || 0;
   const precioInput = document.getElementById('v-precio').value;
-  const p = STOCK_CACHE.find(x=>x.id===id);
+  const p = STOCK_CACHE.find(x=>String(x.id)===String(id));
   const msg = document.getElementById('venta-msg');
   msg.className=''; msg.style.display='none';
   if(!p){ msg.className='err'; msg.textContent='Buscá y seleccioná un título de la lista.'; msg.style.display='block'; return; }
   if(cantidad<=0){ return; }
   const precioVenta = (precioInput!=='' && !isNaN(Number(precioInput))) ? Number(precioInput) : p.precioVenta;
 
-  const cantidadPreviaMismoTitulo = CARRITO.filter(x=>x.id===id).reduce((sum,x)=>sum+x.cantidad,0);
+  const cantidadPreviaMismoTitulo = CARRITO.filter(x=>String(x.id)===String(id)).reduce((sum,x)=>sum+x.cantidad,0);
   if(cantidad + cantidadPreviaMismoTitulo > p.stock){
     msg.className='err'; msg.textContent = `No hay suficiente stock de "${p.titulo}" (disponible: ${p.stock}).`;
     msg.style.display='block';
@@ -1401,7 +1401,7 @@ function agregarAlCarrito(){
 
   // Si ya está en el carrito con el MISMO precio, suma cantidad. Si el precio es distinto, agrega una línea aparte
   // (por ejemplo, mismo título vendido a dos precios distintos en el mismo pedido).
-  const yaEnCarrito = CARRITO.find(x=>x.id===id && Number(x.precioVenta)===Number(precioVenta));
+  const yaEnCarrito = CARRITO.find(x=>String(x.id)===String(id) && Number(x.precioVenta)===Number(precioVenta));
   if(yaEnCarrito){
     yaEnCarrito.cantidad += cantidad;
   } else {
@@ -1479,7 +1479,7 @@ async function registrarVenta(){
       clienteNombre = nombre;
       CLIENTES_CACHE = []; // fuerza recarga la próxima vez
     } else if(clienteId){
-      const c = CLIENTES_CACHE.find(x=>x.id===clienteId);
+      const c = CLIENTES_CACHE.find(x=>String(x.id)===String(clienteId));
       clienteNombre = c ? c.nombre : '';
     } else {
       clienteId = '';
@@ -1673,7 +1673,7 @@ function itemsPedidoProveedorSeleccionados(){
     const id = chk.dataset.id;
     const cant = Number(document.querySelector(`.pp-cant[data-id="${id}"]`).value) || 0;
     if(cant<=0) return;
-    const p = STOCK_CACHE.find(x=>x.id===id);
+    const p = STOCK_CACHE.find(x=>String(x.id)===String(id));
     if(p) items.push({ titulo:p.titulo, cantidad:cant, costo:p.precioCosto, subtotal:cant*p.precioCosto });
   });
   return items;
