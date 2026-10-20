@@ -395,17 +395,21 @@
     position:absolute;
     top:100%; left:0; right:0;
     background:var(--paper);
+    opacity:1;
     border:1px solid var(--line);
     max-height:230px;
     overflow-y:auto;
-    z-index:20;
-    box-shadow:0 4px 10px rgba(0,0,0,0.1);
+    overflow-x:hidden;
+    z-index:200;
+    box-shadow:0 4px 10px rgba(0,0,0,0.18);
   }
   .combo-item{
+    background:var(--paper);
     padding:9px 12px;
     font-size:0.88rem;
     cursor:pointer;
     border-bottom:1px solid var(--line);
+    overflow-wrap:break-word;
   }
   .combo-item:last-child{border-bottom:none;}
   .combo-item:hover{background:var(--panel);}
@@ -1314,20 +1318,35 @@ function updateVentaPrecioDefault(){
   const p = STOCK_CACHE.find(x=>x.id===id);
   document.getElementById('v-precio').value = p ? p.precioVenta : '';
 }
+function escapeHtml_(str){
+  return String(str == null ? '' : str)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#39;');
+}
 function filtrarProductoVenta(){
   const q = document.getElementById('v-producto-search').value.trim().toLowerCase();
   const dropdown = document.getElementById('v-producto-dropdown');
-  const matches = STOCK_CACHE.filter(p => p.titulo.toLowerCase().includes(q));
+  const matches = STOCK_CACHE.filter(p => String(p.titulo||'').toLowerCase().includes(q));
   if(matches.length===0){
     dropdown.innerHTML = '<div class="combo-item" style="color:var(--ink-soft); cursor:default;">Sin resultados</div>';
   } else {
     dropdown.innerHTML = matches.map(p=>`
-      <div class="combo-item" onmousedown="seleccionarProductoVenta('${p.id}')">
-        ${p.titulo} <span class="stock-hint">stock: ${p.stock}</span>
+      <div class="combo-item" data-producto-id="${escapeHtml_(p.id)}">
+        ${escapeHtml_(p.titulo)} <span class="stock-hint">stock: ${p.stock}</span>
       </div>`).join('');
   }
   dropdown.style.display = 'block';
 }
+// Delegación de eventos: un solo listener en el contenedor en vez de
+// un handler inline por item, así ningún caracter especial del título
+// (comillas, &, <, etc.) puede romper el HTML/JS generado para esa fila.
+document.getElementById('v-producto-dropdown').addEventListener('mousedown', (e)=>{
+  const item = e.target.closest('.combo-item[data-producto-id]');
+  if(item) seleccionarProductoVenta(item.getAttribute('data-producto-id'));
+});
 function seleccionarProductoVenta(id){
   const p = STOCK_CACHE.find(x=>x.id===id);
   if(!p) return;
@@ -1340,8 +1359,8 @@ function handleProductoVentaKeydown(e){
   if(e.key === 'Enter'){
     e.preventDefault();
     const dropdown = document.getElementById('v-producto-dropdown');
-    const primero = dropdown.querySelector('.combo-item[onmousedown]');
-    if(primero) primero.dispatchEvent(new MouseEvent('mousedown'));
+    const primero = dropdown.querySelector('.combo-item[data-producto-id]');
+    if(primero) seleccionarProductoVenta(primero.getAttribute('data-producto-id'));
   } else if(e.key === 'Escape'){
     document.getElementById('v-producto-dropdown').style.display = 'none';
   }
