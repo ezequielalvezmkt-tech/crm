@@ -732,6 +732,24 @@
   .chart-box .hit:hover, .chart-box .hit:focus{fill:var(--surface-2); outline:none;}
   .chart-box .bar-g{fill:var(--c-gain);}
   .chart-box .bar-c{fill:var(--c-cost);}
+
+  /* evolución del capital */
+  .chart-box .ln-p{fill:none; stroke:var(--c-gain); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round;}
+  .chart-box .ln-s{fill:none; stroke:var(--c-min); stroke-width:2; stroke-linejoin:round; stroke-linecap:round;}
+  .chart-box .ln-c{fill:none; stroke:var(--ink-3); stroke-width:1.75; stroke-dasharray:5 4;}
+  .chart-box .ar-s{fill:var(--c-min); opacity:.16;}
+  .chart-box .ar-e{fill:var(--c-gain); opacity:.18;}
+  .chart-box .hit2{fill:transparent; cursor:default;}
+  .chart-box .hit2:focus{outline:none;}
+  .chart-box .pt .hov{opacity:0; pointer-events:none;}
+  .chart-box .pt:hover .hov, .chart-box .pt:focus-within .hov{opacity:1;}
+  .chart-box .xh{stroke:var(--ink-3); stroke-width:1; stroke-dasharray:3 3;}
+  .chart-box .dp{fill:var(--c-gain); stroke:var(--surface); stroke-width:2;}
+  .chart-box .ds{fill:var(--c-min); stroke:var(--surface); stroke-width:2;}
+  .sw.dash{background:none !important; height:0; border-top:2px dashed var(--ink-3); border-radius:0; width:16px;}
+  .sw.band-e{background:var(--c-gain); opacity:.35;}
+  .period-fig .up{color:var(--pos);}
+  .period-fig .dn{color:var(--neg);}
   .chart-table{display:none;}
   .chart-box.as-table svg{display:none;}
   .chart-box.as-table .chart-table{display:block; max-height:300px; overflow:auto;}
@@ -1255,6 +1273,29 @@
         <div class="stat"><div class="k">Capital aportado (histórico)</div><div class="v" id="cap-aportado"></div></div>
         <div class="stat"><div class="k">Capital retirado</div><div class="v" id="cap-retirado"></div></div>
         <div class="stat green"><div class="k">Capital neto aportado</div><div class="v" id="cap-neto"></div></div>
+      </div>
+
+      <div class="card" id="cap-evo-card" style="margin-bottom:20px;">
+        <div class="card-head">
+          <div>
+            <h3>Evolución del patrimonio y del stock</h3>
+            <p>Se arma con los aportes, retiros, compras y ventas que fuiste registrando.</p>
+          </div>
+          <div class="chips" id="cap-range">
+            <button type="button" data-r="30" onclick="capSetRange('30')">30 días</button>
+            <button type="button" data-r="90" onclick="capSetRange('90')">90 días</button>
+            <button type="button" class="on" data-r="all" onclick="capSetRange('all')">Todo</button>
+          </div>
+        </div>
+        <div class="period-fig" id="cap-fig"></div>
+        <div class="legend" style="margin:14px 0 6px;">
+          <span><i class="sw" style="background:var(--c-gain);"></i>Patrimonio total</span>
+          <span><i class="sw" style="background:var(--c-min);"></i>Invertido en stock (a costo)</span>
+          <span><i class="sw band-e"></i>Efectivo disponible</span>
+          <span><i class="sw dash"></i>Capital aportado</span>
+        </div>
+        <div class="chart-box" id="cap-chart"></div>
+        <button type="button" class="link-btn" id="cap-chart-toggle" onclick="capToggleTable()">Ver como tabla</button>
       </div>
 
       <div class="capital-layout">
@@ -2640,7 +2681,7 @@ async function registrarCapital(){
   setTimeout(closeCapitalForm, 800);
 }
 async function loadCapital(){
-  const [r, d] = await Promise.all([apiGet('capital'), apiGet('dashboard')]);
+  const [r, d, rv, rc] = await Promise.all([apiGet('capital'), apiGet('dashboard'), apiGet('ventas'), apiGet('compras')]);
 
   if(r.ok){
     const body = document.getElementById('capital-body');
@@ -2677,6 +2718,190 @@ async function loadCapital(){
     document.getElementById('cap-r-efectivo').textContent = money(dd.efectivoDisponible);
     renderCapitalComposition(dd);
   }
+
+  CAP_DATA = {
+    mov: r.ok ? r.data : [],
+    ventas: rv && rv.ok ? rv.data : [],
+    compras: rc && rc.ok ? rc.data : [],
+    stockNow: d.ok ? (Number(d.data.valorStockCosto) || 0) : 0,
+    ok: !!(r.ok && d.ok)
+  };
+  renderCapChart();
+}
+
+/* ---------- evolución del patrimonio y del stock ---------- */
+let CAP_RANGE = 'all';
+let CAP_TABLE = false;
+let CAP_DATA = { mov:[], ventas:[], compras:[], stockNow:0, ok:false };
+
+function capSetRange(r){
+  CAP_RANGE = r;
+  document.querySelectorAll('#cap-range button').forEach(b => b.classList.toggle('on', b.dataset.r === r));
+  renderCapChart();
+}
+function capToggleTable(){
+  CAP_TABLE = !CAP_TABLE;
+  document.getElementById('cap-chart').classList.toggle('as-table', CAP_TABLE);
+  document.getElementById('cap-chart-toggle').textContent = CAP_TABLE ? 'Ver como gráfico' : 'Ver como tabla';
+}
+
+// Serie diaria acumulada. El stock se reconstruye hacia atrás desde el valor actual:
+// stock(t) = stock hoy − (compras − costo vendido) posteriores a t.
+function capBuildSeries(){
+  const D = CAP_DATA;
+  const ev = {};
+  const add = (f, k, v) => {
+    if(!f) return;
+    const d = new Date(f); d.setHours(0,0,0,0);
+    const t = d.getTime();
+    if(isNaN(t)) return;
+    if(!ev[t]) ev[t] = { cap:0, gan:0, buy:0, cogs:0 };
+    ev[t][k] += (Number(v) || 0);
+  };
+  D.mov.forEach(m => add(m.fecha, 'cap', m.tipo === 'Retiro' ? -m.monto : m.monto));
+  D.ventas.forEach(v => { add(v.fecha, 'gan', v.ganancia); add(v.fecha, 'cogs', v.precioCostoUnit * v.cantidad); });
+  D.compras.forEach(c => add(c.fecha, 'buy', c.total || (c.cantidad * c.precioCostoUnit)));
+
+  const keys = Object.keys(ev).map(Number).sort((a,b) => a - b);
+  if(!keys.length) return null;
+
+  let totNet = 0;
+  keys.forEach(k => { totNet += ev[k].buy - ev[k].cogs; });
+  const K = D.stockNow - totNet;
+
+  const today = new Date(); today.setHours(0,0,0,0);
+  const end = Math.max(today.getTime(), keys[keys.length - 1]);
+  const days = [];
+  let cap = 0, gan = 0, net = 0;
+  for(let d = new Date(keys[0]); d.getTime() <= end; d.setDate(d.getDate() + 1)){
+    const e = ev[d.getTime()];
+    if(e){ cap += e.cap; gan += e.gan; net += e.buy - e.cogs; }
+    days.push({ date:new Date(d), cap:cap, P:cap + gan, S:K + net });
+  }
+  return { days, K };
+}
+
+function capFmtDay(d, long){
+  return d.getDate() + ' ' + (long ? MESES_LARGO[d.getMonth()] + ' ' + d.getFullYear() : MESES[d.getMonth()]);
+}
+function capDelta(n){
+  const v = Math.round(Number(n) || 0);
+  return (v > 0 ? '+' : v < 0 ? '−' : '') + '$' + Math.abs(v).toLocaleString('es-AR');
+}
+function capDeltaCls(n){ return n > 0 ? 'up' : n < 0 ? 'dn' : ''; }
+
+function renderCapChart(){
+  const box = document.getElementById('cap-chart');
+  const fig = document.getElementById('cap-fig');
+  if(!box) return;
+  const ser = CAP_DATA.ok ? capBuildSeries() : null;
+  if(!ser){
+    fig.innerHTML = '';
+    box.classList.remove('as-table');
+    box.innerHTML = '<div class="t-empty" style="padding:70px 10px;">Todavía no hay movimientos para graficar. Inyectá capital o registrá una venta y acá vas a ver cómo crece.</div>';
+    return;
+  }
+
+  const all = ser.days;
+  const n0 = CAP_RANGE === 'all' ? all.length : Math.min(Number(CAP_RANGE), all.length);
+  const i0 = all.length - n0;
+  const base0 = i0 > 0 ? all[i0 - 1] : { cap:0, P:0, S:ser.K };
+  const rng = all.slice(i0);
+  const last = rng[rng.length - 1];
+
+  const dP = last.P - base0.P, dS = last.S - base0.S;
+  const pct = base0.P > 0 ? (dP / base0.P * 100) : null;
+  fig.innerHTML =
+    '<div><b>' + moneyShort(last.P) + '</b>patrimonio total</div>' +
+    '<div><b>' + moneyShort(last.S) + '</b>invertido en stock</div>' +
+    '<div><b class="' + capDeltaCls(dP) + '">' + capDelta(dP) + '</b>patrimonio' + (pct !== null ? ' (' + (pct >= 0 ? '+' : '−') + Math.abs(pct).toFixed(1).replace('.', ',') + '%)' : '') + (CAP_RANGE === 'all' ? ' desde el inicio' : ' en el período') + '</div>' +
+    '<div><b class="' + capDeltaCls(dS) + '">' + capDelta(dS) + '</b>stock' + (CAP_RANGE === 'all' ? ' desde el inicio' : ' en el período') + '</div>';
+
+  // muestreo: diario, semanal o mensual según el largo
+  const step = rng.length <= 120 ? 1 : (rng.length <= 400 ? 7 : 30);
+  const pts = [];
+  for(let i = rng.length - 1; i >= 0; i -= step) pts.unshift(rng[i]);
+  const n = pts.length;
+
+  const W = Math.max(320, box.clientWidth || 640);
+  const H = 300;
+  const m = { l:58, r:14, t:12, b:30 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const base = m.t + ph;
+
+  let hi = 0, lo = 0;
+  pts.forEach(p => { hi = Math.max(hi, p.P, p.S, p.cap); lo = Math.min(lo, p.P, p.S, p.cap); });
+  const sc = niceScale(hi - lo);
+  const step$ = sc.step;
+  const yMax = Math.max(step$, step$ * Math.ceil(hi / step$));
+  const yMin = lo < 0 ? -step$ * Math.ceil(-lo / step$) : 0;
+  const X = i => n === 1 ? m.l + pw / 2 : m.l + (i / (n - 1)) * pw;
+  const Y = v => m.t + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+  const f = v => Math.round(v * 10) / 10;
+  const line = key => pts.map((p, i) => (i ? 'L' : 'M') + f(X(i)) + ',' + f(Y(p[key]))).join(' ');
+  const stepPts = [];
+  pts.forEach((p, i) => {
+    if(i > 0) stepPts.push([X(i), Y(pts[i - 1].cap)]);
+    stepPts.push([X(i), Y(p.cap)]);
+  });
+  const stepLine = stepPts.map((q, i) => (i ? 'L' : 'M') + f(q[0]) + ',' + f(q[1])).join(' ');
+
+  const polyBetween = (topKey, botKey) => {
+    const top = pts.map((p, i) => f(X(i)) + ',' + f(Y(p[topKey])));
+    const bot = pts.map((p, i) => f(X(i)) + ',' + f(Y(p[botKey]))).reverse();
+    return 'M' + top.join(' L') + ' L' + bot.join(' L') + ' Z';
+  };
+  const y0 = Y(0);
+  const areaS = 'M' + pts.map((p, i) => f(X(i)) + ',' + f(Y(p.S))).join(' L') + ' L' + f(X(n - 1)) + ',' + f(y0) + ' L' + f(X(0)) + ',' + f(y0) + ' Z';
+
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Evolución del patrimonio total y del stock invertido en el tiempo">';
+  for(let v = yMin; v <= yMax + 1e-9; v += step$){
+    const y = Y(v);
+    svg += '<line class="gl" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + y + '" y2="' + y + '"/>';
+    svg += '<text class="ax" x="' + (m.l - 10) + '" y="' + (y + 4) + '" text-anchor="end">' + (v === 0 ? '$0' : (v < 0 ? '−' : '') + fmtCompact(Math.abs(v))) + '</text>';
+  }
+  if(n > 1){
+    svg += '<path class="ar-s" d="' + areaS + '"/>';
+    svg += '<path class="ar-e" d="' + polyBetween('P', 'S') + '"/>';
+    svg += '<path class="ln-c" d="' + stepLine + '"/>';
+    svg += '<path class="ln-s" d="' + line('S') + '"/>';
+    svg += '<path class="ln-p" d="' + line('P') + '"/>';
+  }
+
+  const slot = n > 1 ? pw / (n - 1) : pw;
+  const every = Math.max(1, Math.ceil(64 / Math.max(slot, 1)));
+  pts.forEach((p, i) => {
+    const x = X(i);
+    const efectivo = p.P - p.S;
+    const tip = capFmtDay(p.date, true) + (step > 1 ? ' (acumulado)' : '') +
+      '|Patrimonio total: ' + moneyShort(p.P) +
+      '|Invertido en stock: ' + moneyShort(p.S) +
+      '|Efectivo: ' + moneyShort(efectivo) +
+      '|Capital aportado: ' + moneyShort(p.cap);
+    svg += '<g class="pt">' +
+      '<line class="xh hov" x1="' + x + '" x2="' + x + '" y1="' + m.t + '" y2="' + base + '"/>' +
+      '<circle class="ds hov" cx="' + x + '" cy="' + Y(p.S) + '" r="5"/>' +
+      '<circle class="dp hov" cx="' + x + '" cy="' + Y(p.P) + '" r="5"/>' +
+      '<rect class="hit2" x="' + (x - Math.max(slot, 6) / 2) + '" y="' + m.t + '" width="' + Math.max(slot, 6) + '" height="' + ph + '" tabindex="0" data-tip="' + escapeHtml_(tip) + '"/>' +
+      '</g>';
+    if((n - 1 - i) % every === 0){
+      svg += '<text class="ax" x="' + x + '" y="' + (H - 8) + '" text-anchor="' + (i === 0 && n > 1 ? 'start' : (i === n - 1 && n > 1 ? 'end' : 'middle')) + '">' + capFmtDay(p.date, false) + '</text>';
+    }
+  });
+  if(n > 0){
+    svg += '<circle class="dp" cx="' + X(n - 1) + '" cy="' + Y(pts[n - 1].P) + '" r="4.5"/>';
+    svg += '<circle class="ds" cx="' + X(n - 1) + '" cy="' + Y(pts[n - 1].S) + '" r="4.5"/>';
+  }
+  svg += '</svg>';
+
+  const rows = pts.slice().reverse().map(p =>
+    '<tr><td>' + esc(capFmtDay(p.date, true)) + '</td><td class="num mono">' + money(p.cap) + '</td><td class="num mono">' + money(p.S) + '</td><td class="num mono">' + money(p.P - p.S) + '</td><td class="num mono">' + money(p.P) + '</td></tr>'
+  ).join('');
+  const table = '<div class="chart-table"><table class="ledger" style="min-width:520px;"><thead><tr><th>' + (step > 1 ? 'Al día' : 'Día') + '</th><th class="num">Capital aportado</th><th class="num">En stock</th><th class="num">Efectivo</th><th class="num">Patrimonio</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+  box.innerHTML = svg + table;
+  box.classList.toggle('as-table', CAP_TABLE);
 }
 
 function renderCapitalComposition(dd){
@@ -3148,6 +3373,8 @@ window.addEventListener('resize', ()=>{
   _rsz = setTimeout(()=>{
     const v = document.getElementById('view-dashboard');
     if(v && v.classList.contains('active') && DASH.d) renderDashChart(ventasEnRango());
+    const vc = document.getElementById('view-capital');
+    if(vc && vc.classList.contains('active') && CAP_DATA.ok) renderCapChart();
   }, 150);
 });
 
