@@ -750,6 +750,17 @@
   .sw.band-e{background:var(--c-gain); opacity:.35;}
   .period-fig .up{color:var(--pos);}
   .period-fig .dn{color:var(--neg);}
+
+  /* asignar cliente a una venta */
+  .assign-btn{display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:8px; font-size:0.82rem; font-weight:600; background:var(--warn-soft); color:var(--warn); border:1px solid transparent; cursor:pointer;}
+  .assign-btn:hover{border-color:var(--warn);}
+  .edit-cli{background:transparent; color:var(--ink-3); font-size:0.78rem; padding:0 0 0 8px; text-decoration:underline; text-underline-offset:3px; cursor:pointer;}
+  .edit-cli:hover{color:var(--ink);}
+  dialog.dlg{border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--ink); padding:22px; width:min(440px, calc(100vw - 32px)); box-shadow:0 24px 60px rgba(0,0,0,.28);}
+  dialog.dlg::backdrop{background:rgba(8,14,11,.55);}
+  dialog.dlg h3{margin:0 0 4px; font-size:1.05rem; font-weight:650;}
+  dialog.dlg p.sub{margin:0 0 16px; color:var(--ink-3); font-size:0.86rem;}
+  dialog.dlg .form-actions{margin-top:16px;}
   .chart-table{display:none;}
   .chart-box.as-table svg{display:none;}
   .chart-box.as-table .chart-table{display:block; max-height:300px; overflow:auto;}
@@ -2987,7 +2998,7 @@ function renderHistorial(){
         <td class="num mono">${money(capital)}</td>
         <td class="num mono" style="color:var(--pos);">${money(v.ganancia)}</td>
         <td><span class="badge plain ${(v.canal||'Mayorista')==='Mayorista'?'info':''}">${esc(v.canal||'Mayorista')}</span></td>
-        <td>${esc(v.clienteNombre||'—')}</td>
+        <td>${clienteCellHTML(v, idPedido)}</td>
         <td>${esc(v.usuario||'')}</td>
         <td class="row-actions"><button class="del" onclick="anularVenta('${esc(idPedido)}')">Anular</button></td>`;
       body.appendChild(tr);
@@ -3004,6 +3015,71 @@ function renderHistorial(){
   document.getElementById('h-tot-total').textContent = moneyShort(total);
   document.getElementById('h-tot-capital').textContent = moneyShort(capitalVendido);
   document.getElementById('h-tot-ganancia').textContent = moneyShort(ganancia);
+}
+
+/* ---------- asignar cliente a una venta ya registrada ---------- */
+let ASIGNAR_PEDIDO = '';
+function clienteCellHTML(v, idPedido){
+  const pid = esc(idPedido);
+  if(v.clienteNombre){
+    return esc(v.clienteNombre) + '<button type="button" class="edit-cli" onclick="abrirAsignarCliente(\'' + pid + '\')">Cambiar</button>';
+  }
+  if((v.canal||'Mayorista') === 'Mayorista'){
+    return '<button type="button" class="assign-btn" onclick="abrirAsignarCliente(\'' + pid + '\')">+ Asignar cliente</button>';
+  }
+  return '—';
+}
+function asignarToggleNuevo(){
+  const nuevo = document.getElementById('asignar-cli').value === '__nuevo__';
+  document.getElementById('asignar-nuevo').style.display = nuevo ? 'block' : 'none';
+}
+async function abrirAsignarCliente(idPedido){
+  ASIGNAR_PEDIDO = idPedido;
+  if(CLIENTES_CACHE.length === 0) await loadClientesCache();
+  const items = VENTAS_CACHE.filter(v => String(v.idPedido || v.id) === String(idPedido));
+  const resumen = items.map(v => v.titulo).slice(0, 2).join(', ') + (items.length > 2 ? ' y ' + (items.length - 2) + ' más' : '');
+  const actual = items.length && items[0].idCliente ? String(items[0].idCliente) : '';
+  document.getElementById('asignar-sub').textContent = 'Pedido del ' + fmtDate(items[0] && items[0].fecha) + ': ' + resumen + '.';
+  const sel = document.getElementById('asignar-cli');
+  sel.innerHTML = '<option value="">Elegí un cliente…</option>' +
+    CLIENTES_CACHE.map(c => '<option value="' + esc(c.id) + '">' + esc(c.nombre) + '</option>').join('') +
+    '<option value="__nuevo__">+ Cliente nuevo</option>';
+  sel.value = actual;
+  ['asignar-n-nombre','asignar-n-tel','asignar-n-loc'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('asignar-msg').textContent = '';
+  document.getElementById('asignar-msg').className = '';
+  asignarToggleNuevo();
+  document.getElementById('asignar-dlg').showModal();
+}
+async function guardarAsignarCliente(){
+  const msg = document.getElementById('asignar-msg');
+  const btn = document.getElementById('asignar-guardar');
+  let clienteId = document.getElementById('asignar-cli').value;
+  if(!clienteId){ msg.className='err'; msg.textContent='Elegí un cliente o creá uno nuevo.'; return; }
+  btn.disabled = true;
+  try{
+    if(clienteId === '__nuevo__'){
+      const nombre = document.getElementById('asignar-n-nombre').value.trim();
+      if(!nombre){ msg.className='err'; msg.textContent='Ingresá el nombre del cliente nuevo.'; return; }
+      const rc = await apiPost({
+        action:'addCliente', nombre,
+        telefono: document.getElementById('asignar-n-tel').value.trim(),
+        localidad: document.getElementById('asignar-n-loc').value.trim()
+      });
+      if(!rc.ok){ msg.className='err'; msg.textContent = rc.error; return; }
+      clienteId = rc.id;
+      CLIENTES_CACHE = [];
+    }
+    const r = await apiPost({ action:'asignarClienteVenta', idPedido: ASIGNAR_PEDIDO, clienteId });
+    if(!r.ok){ msg.className='err'; msg.textContent = r.error; return; }
+    document.getElementById('asignar-dlg').close();
+    await loadHistorial();
+    toast('Cliente asignado a la venta.');
+  } catch(e){
+    msg.className='err'; msg.textContent = 'Error de conexión. Probá de nuevo.';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ---------- MOVIMIENTOS ---------- */
@@ -3381,5 +3457,26 @@ window.addEventListener('resize', ()=>{
 
 document.getElementById('login-pass').addEventListener('keydown', e=>{ if(e.key==='Enter') login(); });
 </script>
+
+<dialog class="dlg" id="asignar-dlg">
+  <h3>Asignar cliente</h3>
+  <p class="sub" id="asignar-sub"></p>
+  <div class="field">
+    <label for="asignar-cli">Cliente</label>
+    <select id="asignar-cli" onchange="asignarToggleNuevo()"></select>
+  </div>
+  <div id="asignar-nuevo" style="display:none;">
+    <div class="field"><label for="asignar-n-nombre">Nombre del cliente nuevo</label><input id="asignar-n-nombre" autocomplete="off"></div>
+    <div class="form-grid g2">
+      <div class="field"><label for="asignar-n-tel">Teléfono (opcional)</label><input id="asignar-n-tel" autocomplete="off"></div>
+      <div class="field"><label for="asignar-n-loc">Localidad (opcional)</label><input id="asignar-n-loc" autocomplete="off"></div>
+    </div>
+  </div>
+  <div id="asignar-msg"></div>
+  <div class="form-actions">
+    <button class="btn-primary" id="asignar-guardar" onclick="guardarAsignarCliente()">Guardar</button>
+    <button class="btn-ghost" onclick="document.getElementById('asignar-dlg').close()">Cancelar</button>
+  </div>
+</dialog>
 </body>
 </html>
